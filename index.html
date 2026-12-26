@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <meta name="color-scheme" content="light" />
 <link rel="icon" href="data:," />
-<title>知識奶茶體感滑雪</title>
+<title>YRES AR 滑雪場</title>
 <style>
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   html, body { margin: 0; height: 100%; overflow: hidden; }
@@ -42,6 +42,9 @@
     font-family: inherit;
   }
   .iconBtn:active { transform: scale(.94); }
+  #btnSound { width: auto; padding: 0 15px; font-size: 17px; font-weight: 900; gap: 6px; white-space: nowrap; }
+  #btnSound.muted { background: rgba(146, 44, 32, .88); }
+  .soundHint { font-size: 13.5px; color: #9a7a55; margin-top: 9px; line-height: 1.5; }
 
   #preview {
     position: fixed; left: 12px; top: max(10px, env(safe-area-inset-top, 0px)); z-index: 25;
@@ -228,7 +231,7 @@
 </style>
 </head>
 <body>
-<div id="game" aria-label="知識奶茶體感滑雪遊戲畫面"></div>
+<div id="game" aria-label="YRES AR 滑雪場遊戲畫面"></div>
 
 <div id="preview" aria-label="攝影機預覽">
   <div class="vidWrap">
@@ -247,7 +250,7 @@
 </div>
 <div id="topBtns">
   <button class="iconBtn" id="btnPause" title="暫停（P）" aria-label="暫停" style="display:none">⏸</button>
-  <button class="iconBtn" id="btnSound" title="聲音開關" aria-label="聲音開關">🔊</button>
+  <button class="iconBtn" id="btnSound" title="聲音開關" aria-label="聲音開關，目前開啟" aria-pressed="true">🔊 聲音開</button>
   <button class="iconBtn" id="btnFull" title="全螢幕" aria-label="全螢幕">⛶</button>
 </div>
 
@@ -264,8 +267,8 @@
 <div class="overlay on" id="menu">
   <div class="card">
     <div class="mascotSlot" id="menuMascot"></div>
-    <h1>知識奶茶體感滑雪</h1>
-    <p class="sub">知識奶茶<b>背對著你</b>衝下雪山，你<b>揮手、蹲下、左右傾斜</b>，它同方向跟著做！閃松樹、穿旗門得分。</p>
+    <h1>YRES AR 滑雪場</h1>
+    <p class="sub">知識奶茶陪你滑！它<b>背對著你</b>衝下雪山，你<b>揮手、蹲下、左右傾斜</b>，它同方向跟著做！閃松樹、穿旗門得分。</p>
     <div class="ways">
       <div class="way"><div class="ic">🙋</div><div><div class="t">全身跟隨</div><div class="d">舉右手它舉右手，往左傾就往左滑</div></div></div>
       <div class="way"><div class="ic">⌨️</div><div><div class="t">鍵盤玩法</div><div class="d">按 ← 往畫面左邊，→ 往右邊</div></div></div>
@@ -273,6 +276,7 @@
     </div>
     <button class="bigBtn btnBody" id="btnBody">📷 體感跟隨模式開始<small>會開啟攝影機，站到鏡頭前玩</small></button>
     <button class="bigBtn btnKeys" id="btnKeys">⌨️ 鍵盤・觸控模式開始<small>不用攝影機，馬上玩</small></button>
+    <div class="soundHint" style="margin:0 0 9px">🔊 點一下畫面音樂就會開始；聽不到聲音？請檢查手機側邊靜音開關，並把音量調大。</div>
     <div class="privacy">🔒 <b>影像只在這台裝置上處理，不上傳、不儲存</b>，不用登入；關掉頁面攝影機就停。</div>
   </div>
 </div>
@@ -297,6 +301,7 @@
       <button class="ghostBtn" id="btnCalibBack">回主選單</button>
     </div>
     <div class="privacy">🔒 影像只在這台裝置上處理，不會上傳。左上角小窗可以看到自己的骨架連線；校正後揮揮手，知識奶茶就會跟著揮！</div>
+    <div class="soundHint">🔊 聽不到音樂？請檢查手機側邊靜音開關，並把音量調大。</div>
   </div>
 </div>
 
@@ -480,6 +485,7 @@
   var celebTimer = 0;
   function hideCelebrate() { $("celebPop").classList.remove("on"); }
   function showCelebrate(text) {
+    if (typeof sndCelebrate === "function") sndCelebrate();
     $("celebText").textContent = text;
     setMascot("celebMascot", "celebrate");
     $("celebPop").classList.add("on");
@@ -618,29 +624,227 @@
   }
   var THREE = window.THREE;
 
-  /* ================= audio ================= */
+  /* ================= audio =================
+     All sound is synthesized with WebAudio (no audio files):
+     cheerful menu BGM loop, ski wind that follows speed/carving,
+     gate chimes that rise with the combo, countdown beeps, crash
+     thud, celebrate arpeggio and button clicks.
+     iOS Safari notes: the context must be created/resumed inside a
+     user gesture, and after interruptions (camera prompt, calls) it
+     lands in state "interrupted" — not "suspended" — so resume is
+     retried on every pointer/key gesture, not just game start. */
   var audioCtx = null, soundOn = true;
+  var masterGain = null, musicGain = null, sfxGain = null;
+  var windGain = null, windFilter = null, noiseBuf = null;
+  var musicTimer = 0, musicStep = 0, nextNoteTime = 0;
+
+  function buildAudioGraph() {
+    var comp = audioCtx.createDynamicsCompressor();
+    comp.threshold.value = -18; comp.ratio.value = 6;
+    comp.connect(audioCtx.destination);
+    masterGain = audioCtx.createGain();
+    masterGain.gain.value = soundOn ? 0.95 : 0;
+    masterGain.connect(comp);
+    musicGain = audioCtx.createGain(); musicGain.gain.value = 1;
+    musicGain.connect(masterGain);
+    sfxGain = audioCtx.createGain(); sfxGain.gain.value = 1;
+    sfxGain.connect(masterGain);
+    // shared white-noise buffer for wind / thuds / hats
+    var len = audioCtx.sampleRate * 2;
+    noiseBuf = audioCtx.createBuffer(1, len, audioCtx.sampleRate);
+    var data = noiseBuf.getChannelData(0);
+    for (var i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
+    // continuous ski wind: looped noise through a bandpass filter,
+    // gain/filter driven by speed + carving in the scheduler tick
+    var windSrc = audioCtx.createBufferSource();
+    windSrc.buffer = noiseBuf; windSrc.loop = true;
+    windFilter = audioCtx.createBiquadFilter();
+    windFilter.type = "bandpass"; windFilter.frequency.value = 480; windFilter.Q.value = 0.55;
+    windGain = audioCtx.createGain(); windGain.gain.value = 0;
+    windSrc.connect(windFilter); windFilter.connect(windGain); windGain.connect(masterGain);
+    windSrc.start();
+  }
   function ensureAudio() {
     if (!audioCtx) {
       try { audioCtx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { audioCtx = null; }
+      if (audioCtx) {
+        buildAudioGraph();
+        audioCtx.onstatechange = function () {
+          if (audioCtx && audioCtx.state !== "running") {
+            var p = audioCtx.resume();
+            if (p && p.catch) p.catch(function () { /* next gesture retries */ });
+          }
+        };
+        nextNoteTime = audioCtx.currentTime + 0.08;
+        musicTimer = setInterval(audioTick, 110);
+      }
     }
-    if (audioCtx && audioCtx.state === "suspended") audioCtx.resume();
+    if (audioCtx && audioCtx.state !== "running") {
+      var pr = audioCtx.resume();
+      if (pr && pr.catch) pr.catch(function () { /* next gesture retries */ });
+      // classic iOS unlock: play one silent sample inside the gesture
+      try {
+        var buf = audioCtx.createBuffer(1, 1, 22050);
+        var src = audioCtx.createBufferSource();
+        src.buffer = buf; src.connect(audioCtx.destination); src.start(0);
+      } catch (e) { /* ignore */ }
+    }
   }
-  function tone(freq, dur, type, vol, slideTo) {
+  // any tap / key press is a chance to unlock or recover the context
+  document.addEventListener("pointerdown", ensureAudio, true);
+  document.addEventListener("keydown", ensureAudio, true);
+  document.addEventListener("visibilitychange", function () {
+    if (!document.hidden) ensureAudio();
+  });
+
+  function midiHz(m) { return 440 * Math.pow(2, (m - 69) / 12); }
+  function noteAt(freq, when, dur, type, vol, dest, slideTo) {
+    var o = audioCtx.createOscillator(), g = audioCtx.createGain();
+    o.type = type || "sine";
+    o.frequency.setValueAtTime(freq, when);
+    if (slideTo) o.frequency.exponentialRampToValueAtTime(slideTo, when + dur);
+    g.gain.setValueAtTime(0.0001, when);
+    g.gain.exponentialRampToValueAtTime(Math.max(vol || 0.16, 0.0002), when + 0.012);
+    g.gain.exponentialRampToValueAtTime(0.0001, when + dur);
+    o.connect(g); g.connect(dest || sfxGain);
+    o.start(when); o.stop(when + dur + 0.03);
+  }
+  function tone(freq, dur, type, vol, slideTo, delay) {
+    if (!soundOn || !audioCtx) return;
+    noteAt(freq, audioCtx.currentTime + (delay || 0), dur, type, vol, sfxGain, slideTo);
+  }
+  function noiseAt(when, dur, vol, filterType, freq, slideTo, dest) {
+    var src = audioCtx.createBufferSource();
+    src.buffer = noiseBuf; src.loop = true;
+    var f = audioCtx.createBiquadFilter();
+    f.type = filterType || "lowpass";
+    f.frequency.setValueAtTime(freq || 800, when);
+    if (slideTo) f.frequency.exponentialRampToValueAtTime(slideTo, when + dur);
+    var g = audioCtx.createGain();
+    g.gain.setValueAtTime(0.0001, when);
+    g.gain.exponentialRampToValueAtTime(Math.max(vol, 0.0002), when + 0.015);
+    g.gain.exponentialRampToValueAtTime(0.0001, when + dur);
+    src.connect(f); f.connect(g); g.connect(dest || sfxGain);
+    src.start(when, Math.random() * 1.2); src.stop(when + dur + 0.03);
+  }
+
+  /* ---- BGM: C-G-Am-F loop, eighth notes at 114 BPM ---- */
+  var STEP_DUR = 60 / 114 / 2;
+  var MELODY = [
+    76, 79, 81, 79, 76, 74, 76, 0,   // C
+    74, 79, 81, 83, 81, 79, 76, 74,  // G
+    76, 81, 84, 81, 79, 76, 74, 76,  // Am
+    77, 81, 79, 77, 76, 74, 72, 0    // F
+  ];
+  var BASS_ROOT = [48, 43, 45, 41];                    // C3 G2 A2 F2
+  var CHORDS = [[60, 64, 67], [59, 62, 67], [57, 60, 64], [57, 60, 65]];
+  function scheduleStep(step, when) {
+    var bar = Math.floor(step / 8), pos = step % 8;
+    var m = MELODY[step];
+    if (m) noteAt(midiHz(m), when, STEP_DUR * 1.7, "triangle", 0.075, musicGain);
+    if (pos === 0 || pos === 4) {
+      noteAt(midiHz(BASS_ROOT[bar] + (pos === 4 ? 7 : 0)), when, STEP_DUR * 3.4, "sine", 0.1, musicGain);
+    }
+    if (pos === 0 || pos === 3 || pos === 6) {
+      CHORDS[bar].forEach(function (n) {
+        noteAt(midiHz(n), when, STEP_DUR * 2.2, "sine", 0.028, musicGain);
+      });
+    }
+    if (pos % 2 === 1) noiseAt(when, 0.035, 0.014, "highpass", 6500, null, musicGain);
+  }
+  function audioTick() {
+    if (!audioCtx) return;
+    var st = (typeof STATE !== "undefined" && STATE) ? STATE : "menu";
+    var t = audioCtx.currentTime;
+    // music level per game state (menu full, playing tucked under wind)
+    var musicTarget = st === "playing" ? 0.5
+      : st === "countdown" ? 0.65
+      : st === "paused" ? 0.22
+      : st === "over" ? 0.55 : 1;
+    musicGain.gain.setTargetAtTime(musicTarget, t, 0.25);
+    // wind follows speed and carving lean
+    var spd = (typeof speed !== "undefined" && speed) ? speed : 0;
+    var ln = (typeof lean !== "undefined" && lean) ? Math.abs(lean) : 0;
+    var windTarget = st === "playing" ? 0.02 + (spd / 34) * 0.06 + ln * 0.035
+      : st === "countdown" ? 0.01
+      : (st === "menu" || st === "calib" || st === "loading") ? 0.005 : 0;
+    windGain.gain.setTargetAtTime(windTarget, t, 0.18);
+    windFilter.frequency.setTargetAtTime(380 + spd * 15 + ln * 320, t, 0.18);
+    if (!soundOn || audioCtx.state !== "running") {
+      nextNoteTime = t + 0.08;   // stay caught up; no burst on unmute/resume
+      return;
+    }
+    while (nextNoteTime < t + 0.22) {
+      scheduleStep(musicStep, nextNoteTime);
+      musicStep = (musicStep + 1) % 32;
+      nextNoteTime += STEP_DUR;
+    }
+  }
+
+  /* ---- sound effects ---- */
+  var GATE_SCALE = [0, 2, 4, 7, 9, 12, 14, 16, 19, 21, 24];
+  function sndGate(combo) {
+    if (!soundOn || !audioCtx) return;
+    var step = GATE_SCALE[Math.min(Math.max(combo - 1, 0), GATE_SCALE.length - 1)];
+    var t = audioCtx.currentTime;
+    noteAt(midiHz(76 + step), t, 0.16, "sine", 0.2, sfxGain);
+    noteAt(midiHz(83 + step), t + 0.07, 0.24, "sine", 0.17, sfxGain);
+    noteAt(midiHz(88 + step), t + 0.14, 0.2, "triangle", 0.07, sfxGain);
+  }
+  function sndMiss() { tone(300, 0.22, "triangle", 0.12, 190); }
+  function sndWhoosh() {
+    if (!soundOn || !audioCtx) return;
+    noiseAt(audioCtx.currentTime, 0.28, 0.1, "bandpass", 500, 1600, sfxGain);
+  }
+  function sndCrash() {
     if (!soundOn || !audioCtx) return;
     var t = audioCtx.currentTime;
-    var o = audioCtx.createOscillator(), g = audioCtx.createGain();
-    o.type = type || "sine"; o.frequency.setValueAtTime(freq, t);
-    if (slideTo) o.frequency.exponentialRampToValueAtTime(slideTo, t + dur);
-    g.gain.setValueAtTime(vol || 0.16, t);
-    g.gain.exponentialRampToValueAtTime(0.001, t + dur);
-    o.connect(g); g.connect(audioCtx.destination);
-    o.start(t); o.stop(t + dur + 0.02);
+    noiseAt(t, 0.5, 0.3, "lowpass", 900, 120, sfxGain);          // snow thud
+    noteAt(150, t, 0.45, "sawtooth", 0.14, sfxGain, 52);
+    noteAt(72, t, 0.55, "sine", 0.26, sfxGain, 38);
+    noteAt(midiHz(76), t + 0.18, 0.3, "triangle", 0.08, sfxGain, midiHz(69));
   }
-  function sndGate(combo) { tone(660 + combo * 60, 0.16, "sine", 0.18); setTimeout(function () { tone(990 + combo * 60, 0.22, "sine", 0.16); }, 70); }
-  function sndMiss() { tone(300, 0.22, "triangle", 0.12, 190); }
-  function sndCrash() { tone(140, 0.45, "sawtooth", 0.2, 55); tone(70, 0.5, "sine", 0.26, 40); }
-  function sndCount(last) { tone(last ? 880 : 520, last ? 0.4 : 0.18, "sine", 0.18); }
+  function sndCount(last) {
+    if (!soundOn || !audioCtx) return;
+    var t = audioCtx.currentTime;
+    if (last) {
+      noteAt(880, t, 0.42, "sine", 0.2, sfxGain);
+      noteAt(1320, t, 0.42, "triangle", 0.08, sfxGain);
+    } else {
+      noteAt(540, t, 0.18, "sine", 0.18, sfxGain);
+    }
+  }
+  function sndCelebrate() {
+    if (!soundOn || !audioCtx) return;
+    var t = audioCtx.currentTime;
+    [72, 76, 79, 84, 79, 84].forEach(function (m, i) {
+      noteAt(midiHz(m), t + i * 0.11, 0.3, "triangle", 0.14, sfxGain);
+    });
+    noiseAt(t + 0.55, 0.3, 0.05, "highpass", 5000, null, sfxGain); // sparkle
+  }
+  function sndClick() {
+    if (!soundOn || !audioCtx) return;
+    var t = audioCtx.currentTime;
+    noteAt(760, t, 0.07, "triangle", 0.13, sfxGain, 980);
+  }
+  // every button gets a click (touch steering zones excluded)
+  document.addEventListener("click", function (e) {
+    var btn = e.target && e.target.closest ? e.target.closest("button") : null;
+    if (!btn || btn.disabled || btn.id === "btnSound" ||
+        btn.classList.contains("touchZone")) return;
+    ensureAudio();
+    sndClick();
+  });
+  // small handle so automated checks can verify audio state
+  window.__skiAudio = {
+    state: function () { return audioCtx ? audioCtx.state : "none"; },
+    soundOn: function () { return soundOn; },
+    musicStep: function () { return musicStep; },
+    musicPlaying: function () {
+      return !!audioCtx && audioCtx.state === "running" && soundOn && !!musicTimer;
+    },
+    windLevel: function () { return windGain ? windGain.gain.value : 0; }
+  };
 
   /* ================= three.js scene ================= */
   var SLOPE = 0.055;                 // downhill grade: ahead (z<0) is lower
@@ -1747,6 +1951,7 @@
           if (STATE !== "over") return;
           $("overMascot").classList.add("big");
           setMascot("overMascot", "celebrate");
+          sndCelebrate();
         }, 1600);
       }
     }, 900);
@@ -1958,7 +2163,7 @@
       o.done = true;
       if (o.kind === "tree") {
         if (Math.abs(o.x - playerX) < 0.17) { gameOver(); return; }
-        else if (Math.abs(o.x - playerX) < 0.34) { score += 15; popup("好險！+15", "#e8451c"); }
+        else if (Math.abs(o.x - playerX) < 0.34) { score += 15; popup("好險！+15", "#e8451c"); sndWhoosh(); }
       } else if (o.kind === "gate") {
         if (Math.abs(playerX - o.x) < 0.31) {
           combo++; gatesPassed++;
@@ -2012,11 +2217,23 @@
   $("btnResume").addEventListener("click", resumeGame);
   $("btnPauseRestart").addEventListener("click", function () { startRun(MODE); });
   $("btnPauseMenu").addEventListener("click", toMenu);
+  function updateSoundBtn() {
+    var b = $("btnSound");
+    b.textContent = soundOn ? "🔊 聲音開" : "🔇 靜音";
+    b.classList.toggle("muted", !soundOn);
+    b.setAttribute("aria-pressed", soundOn ? "true" : "false");
+    b.setAttribute("aria-label", soundOn ? "聲音開關，目前開啟" : "聲音開關，目前靜音");
+  }
+  updateSoundBtn();
   $("btnSound").addEventListener("click", function () {
     soundOn = !soundOn;
-    $("btnSound").textContent = soundOn ? "🔊" : "🔇";
-    if (soundOn) ensureAudio();
-    toast(soundOn ? "聲音開啟" : "聲音關閉", 1400);
+    ensureAudio();
+    if (masterGain) {
+      masterGain.gain.setTargetAtTime(soundOn ? 0.95 : 0, audioCtx.currentTime, 0.03);
+    }
+    updateSoundBtn();
+    if (soundOn) sndClick();   // instant audible confirmation
+    toast(soundOn ? "🔊 聲音開啟" : "🔇 已靜音", 1400);
   });
   $("btnFull").addEventListener("click", function () {
     ensureAudio();
