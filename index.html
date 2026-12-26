@@ -113,6 +113,12 @@
   }
   .privacy b { color: #6b3a16; }
   #loadMsg { font-size: 19px; font-weight: 800; color: #c2410c; min-height: 30px; margin: 6px 0 10px; line-height: 1.5; }
+  #loadErrDetail {
+    display: none; font-size: 12.5px; font-weight: 600; color: #8a5a33; background: #fdf6ea;
+    border-radius: 10px; padding: 8px 12px; margin: 0 0 12px; line-height: 1.5;
+    word-break: break-word; text-align: left;
+  }
+  #loadErrDetail.on { display: block; }
   .spinner {
     width: 46px; height: 46px; margin: 8px auto 4px; border-radius: 50%;
     border: 6px solid #f3ddba; border-top-color: #e8451c; animation: spin .8s linear infinite; display: none;
@@ -277,6 +283,8 @@
     <p class="sub" id="calibText">站到鏡頭前，讓頭、肩膀和手臂都看得到，<br>身體站直，再按下面的按鈕。</p>
     <div class="spinner" id="spinner"></div>
     <div id="loadMsg"></div>
+    <div id="loadErrDetail"></div>
+    <button class="bigBtn btnBody" id="btnRetryBody" style="display:none">🔄 重新載入偵測<small>不用重新整理頁面，攝影機不用重開</small></button>
     <button class="bigBtn btnAgain" id="btnCalibrate" disabled>✅ 我站直了，校正</button>
     <div class="sensRow">
       <span>傾斜敏感度</span>
@@ -1323,20 +1331,88 @@
   var lastVideoTime = -1;
   var smoothLM = {};   // smoothed landmarks by index
 
-  var MP_SCRIPT = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.cjs";
-  var MP_WASM = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm";
+  /* ESM build via dynamic import(): the old CommonJS bundle shim failed
+     to load on iOS Safari even though the camera opened fine.
+     jsDelivr first, unpkg as a same-version fallback source. */
+  var MP_BASES = [
+    "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14",
+    "https://unpkg.com/@mediapipe/tasks-vision@0.10.14"
+  ];
   var MP_MODEL = "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task";
+  var mpModule = null, mpBase = null, mpLoadAttempts = 0;
 
-  function loadScript(src, timeoutMs) {
+  function errDetail(e) {
+    if (!e) return "";
+    var name = e.name && e.name !== "Error" ? e.name + ": " : "";
+    return name + (e.message ? String(e.message) : String(e));
+  }
+  function stageError(stage, message, cause) {
+    var err = new Error(message);
+    err.stage = stage;
+    err.detail = cause ? errDetail(cause) : "";
+    return err;
+  }
+  function withTimeout(promise, timeoutMs, message) {
     return new Promise(function (resolve, reject) {
-      var s = document.createElement("script");
-      var done = false;
-      var timer = setTimeout(function () { if (!done) { done = true; reject(new Error("載入逾時，網路可能太慢")); } }, timeoutMs || 30000);
-      s.onload = function () { if (!done) { done = true; clearTimeout(timer); resolve(); } };
-      s.onerror = function () { if (!done) { done = true; clearTimeout(timer); reject(new Error("偵測程式載入失敗")); } };
-      s.src = src;
-      document.head.appendChild(s);
+      var timer = setTimeout(function () { reject(new Error(message)); }, timeoutMs);
+      promise.then(
+        function (v) { clearTimeout(timer); resolve(v); },
+        function (e) { clearTimeout(timer); reject(e); });
     });
+  }
+  async function loadMpModule() {
+    if (mpModule) return mpModule;
+    var bust = mpLoadAttempts ? "?retry=" + mpLoadAttempts : "";
+    mpLoadAttempts++;
+    var lastErr = null;
+    for (var i = 0; i < MP_BASES.length; i++) {
+      try {
+        if (i > 0) $("loadMsg").textContent = "第一個來源載入失敗，換備用來源試試…";
+        var mod = await withTimeout(
+          import(MP_BASES[i] + "/vision_bundle.mjs" + bust),
+          35000, "偵測程式載入逾時，網路可能太慢");
+        if (!mod || !mod.PoseLandmarker || !mod.FilesetResolver) {
+          throw new Error("偵測程式載入不完整（缺 PoseLandmarker）");
+        }
+        mpModule = mod; mpBase = MP_BASES[i];
+        return mod;
+      } catch (e) { lastErr = e; }
+    }
+    throw stageError("detect", "偵測程式載入失敗", lastErr);
+  }
+  async function createLandmarker() {
+    var MP = await loadMpModule();
+    var fileset;
+    try {
+      fileset = await withTimeout(
+        MP.FilesetResolver.forVisionTasks(mpBase + "/wasm"),
+        45000, "偵測引擎載入逾時，網路可能太慢");
+    } catch (e) {
+      throw stageError("detect", "偵測引擎（WASM）載入失敗", e);
+    }
+    var opts = function (delegate) {
+      return {
+        baseOptions: { modelAssetPath: MP_MODEL, delegate: delegate },
+        runningMode: "VIDEO", numPoses: 1,
+        minPoseDetectionConfidence: 0.5, minPosePresenceConfidence: 0.5, minTrackingConfidence: 0.5
+      };
+    };
+    try {
+      return await withTimeout(
+        MP.PoseLandmarker.createFromOptions(fileset, opts("GPU")),
+        60000, "GPU 偵測模型載入逾時");
+    } catch (gpuErr) {
+      $("loadMsg").textContent = "GPU 模式不行，改用 CPU 模式載入模型…";
+      try {
+        return await withTimeout(
+          MP.PoseLandmarker.createFromOptions(fileset, opts("CPU")),
+          60000, "CPU 偵測模型載入逾時，網路可能太慢");
+      } catch (cpuErr) {
+        var err = stageError("detect", "身體偵測模型載入失敗", cpuErr);
+        err.detail = "GPU: " + errDetail(gpuErr) + " ｜ CPU: " + errDetail(cpuErr);
+        throw err;
+      }
+    }
   }
   function setCamStatus(kind, text) {
     $("camStatus").className = kind || "";
@@ -1349,6 +1425,10 @@
     $("calibTitle").textContent = "開啟攝影機";
     $("calibText").innerHTML = "等一下下，正在準備體感偵測…<br>瀏覽器問的時候，請按「允許」使用攝影機。";
     $("spinner").classList.add("on");
+    $("loadErrDetail").classList.remove("on");
+    $("loadErrDetail").textContent = "";
+    $("btnRetryBody").style.display = "none";
+    $("btnCalibrate").style.display = "";
     $("btnCalibrate").disabled = true;
     $("preview").classList.add("on");
     setCamStatus("", "準備中…");
@@ -1363,12 +1443,27 @@
       updateCalibBtn();
     }).catch(function (err) {
       if (STATE !== "loading") return;
+      STATE = "calib";
       $("spinner").classList.remove("on");
-      $("calibTitle").textContent = "攝影機打不開";
-      $("calibText").innerHTML = "沒關係，我們改用鍵盤或觸控一樣好玩！";
+      var detectFailed = err && err.stage === "detect";
+      if (detectFailed) {
+        $("calibTitle").textContent = "偵測程式載不進來";
+        $("calibText").innerHTML = "攝影機已經開好了，是身體偵測程式沒載成功。<br>按下面「重新載入偵測」再試一次，或改用鍵盤・觸控一樣好玩！";
+        setCamStatus("", "攝影機已開，偵測未載入");
+      } else {
+        $("calibTitle").textContent = "攝影機打不開";
+        $("calibText").innerHTML = "沒關係，我們改用鍵盤或觸控一樣好玩！";
+        setCamStatus("bad", "攝影機無法使用");
+      }
       $("loadMsg").textContent = "原因：" + (err && err.message ? err.message : "未知錯誤");
-      setCamStatus("bad", "攝影機無法使用");
-      toast("體感模式無法啟動，可以改用鍵盤・觸控模式玩。", 4200);
+      var detail = err && err.detail ? err.detail : "";
+      if (detail && detail !== err.message) {
+        $("loadErrDetail").textContent = "詳細錯誤：" + detail;
+        $("loadErrDetail").classList.add("on");
+      }
+      $("btnCalibrate").style.display = "none";
+      $("btnRetryBody").style.display = "";
+      toast("體感模式無法啟動，可以按重新載入，或改用鍵盤・觸控模式玩。", 4200);
     });
   }
 
@@ -1377,39 +1472,35 @@
     if (bodyLoading) return bodyLoading;
     bodyLoading = (async function () {
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-        throw new Error("這個瀏覽器不支援攝影機，請用 Chrome 或 Safari 開啟");
+        throw stageError("camera", "這個瀏覽器不支援攝影機，請用 Chrome 或 Safari 開啟");
       }
-      $("loadMsg").textContent = "正在開啟攝影機…";
-      try {
-        camStream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 } }, audio: false
-        });
-      } catch (e) {
-        if (e && (e.name === "NotAllowedError" || e.name === "SecurityError")) throw new Error("攝影機權限被拒絕了，請在瀏覽器允許使用攝影機");
-        if (e && e.name === "NotFoundError") throw new Error("找不到攝影機");
-        throw new Error("攝影機開啟失敗（" + (e && e.name ? e.name : "未知") + "）");
+      /* Start downloading the detection module while the camera prompt is
+         up; the heavy WASM/model step still runs after the camera opens. */
+      var mpPromise = landmarker ? null : loadMpModule();
+      if (mpPromise) mpPromise.catch(function () { /* surfaced below */ });
+      var streamAlive = camStream && camStream.getVideoTracks().some(function (t) {
+        return t.readyState === "live";
+      });
+      if (!streamAlive) {
+        $("loadMsg").textContent = "正在開啟攝影機…";
+        try {
+          camStream = await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 } }, audio: false
+          });
+        } catch (e) {
+          if (e && (e.name === "NotAllowedError" || e.name === "SecurityError")) throw stageError("camera", "攝影機權限被拒絕了，請在瀏覽器允許使用攝影機", e);
+          if (e && e.name === "NotFoundError") throw stageError("camera", "找不到攝影機", e);
+          throw stageError("camera", "攝影機開啟失敗", e);
+        }
       }
-      video.srcObject = camStream;
-      await video.play();
+      /* Camera already open (e.g. retry after a detection failure):
+         reuse the live stream, never ask for permission again. */
+      if (video.srcObject !== camStream) video.srcObject = camStream;
+      try { await video.play(); } catch (e) { /* preview retries on its own */ }
       if (!landmarker) {
         $("loadMsg").textContent = "正在載入身體偵測模型…（第一次要等幾秒）";
-        if (!window.exports) window.exports = {};
-        await loadScript(MP_SCRIPT, 40000);
-        var MP = window.exports;
-        if (!MP || !MP.PoseLandmarker || !MP.FilesetResolver) throw new Error("偵測程式載入不完整");
-        var fileset = await MP.FilesetResolver.forVisionTasks(MP_WASM);
-        var opts = function (delegate) {
-          return {
-            baseOptions: { modelAssetPath: MP_MODEL, delegate: delegate },
-            runningMode: "VIDEO", numPoses: 1,
-            minPoseDetectionConfidence: 0.5, minPosePresenceConfidence: 0.5, minTrackingConfidence: 0.5
-          };
-        };
-        try {
-          landmarker = await MP.PoseLandmarker.createFromOptions(fileset, opts("GPU"));
-        } catch (e) {
-          landmarker = await MP.PoseLandmarker.createFromOptions(fileset, opts("CPU"));
-        }
+        if (mpPromise) await mpPromise;
+        landmarker = await createLandmarker();
       }
       bodyReady = true;
       lastSeenAt = performance.now();
@@ -1892,6 +1983,7 @@
 
   /* ================= buttons ================= */
   $("btnBody").addEventListener("click", startBodyMode);
+  $("btnRetryBody").addEventListener("click", startBodyMode);
   $("btnKeys").addEventListener("click", function () { startRun("keys"); });
   $("btnCalibrate").addEventListener("click", function () {
     ensureAudio();
