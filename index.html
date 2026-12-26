@@ -268,7 +268,7 @@
   <div class="card">
     <div class="mascotSlot" id="menuMascot"></div>
     <h1>YRES AR 滑雪場</h1>
-    <p class="sub">知識奶茶陪你滑！它<b>背對著你</b>衝下雪山，你<b>揮手、蹲下、左右傾斜</b>，它同方向跟著做！閃松樹、穿旗門得分。</p>
+    <p class="sub">奶茶陪你滑！它<b>背對著你</b>衝下雪山，你<b>揮手、蹲下、左右傾斜</b>，它同方向跟著做！閃松樹、穿旗門得分。</p>
     <div class="ways">
       <div class="way"><div class="ic">🙋</div><div><div class="t">全身跟隨</div><div class="d">舉右手它舉右手，往左傾就往左滑</div></div></div>
       <div class="way"><div class="ic">⌨️</div><div><div class="t">鍵盤玩法</div><div class="d">按 ← 往畫面左邊，→ 往右邊</div></div></div>
@@ -300,7 +300,7 @@
       <button class="ghostBtn" id="btnCalibKeys">改用鍵盤・觸控玩</button>
       <button class="ghostBtn" id="btnCalibBack">回主選單</button>
     </div>
-    <div class="privacy">🔒 影像只在這台裝置上處理，不會上傳。左上角小窗可以看到自己的骨架連線；校正後揮揮手，知識奶茶就會跟著揮！</div>
+    <div class="privacy">🔒 影像只在這台裝置上處理，不會上傳。左上角小窗可以看到自己的骨架連線；校正後揮揮手，奶茶就會跟著揮！</div>
     <div class="soundHint">🔊 聽不到音樂？請檢查手機側邊靜音開關，並把音量調大。</div>
   </div>
 </div>
@@ -308,7 +308,7 @@
 <div class="overlay" id="over">
   <div class="card">
     <div class="mascotSlot" id="overMascot"></div>
-    <h2 id="overTitle">💥 知識奶茶撞到松樹了！</h2>
+    <h2 id="overTitle">💥 奶茶撞到松樹了！</h2>
     <p class="sub" id="overText">毛都沾滿雪了，再試一次！</p>
     <div class="resultGrid">
       <div class="r"><div class="lab">滑了</div><div class="val"><span id="resDist">0</span><small> 公尺</small></div></div>
@@ -369,7 +369,7 @@
 
   /* ================= 2D state-animation mascot =================
      Pre-generated-animation style layer over the 3D game: the real
-     知識奶茶 (cream fluffy hooded body, pale peach oval face, black dot
+     奶茶 (cream fluffy hooded body, pale peach oval face, black dot
      eyes, pink blush, tiny smile, short arms, red scarf, goggles pushed
      up on the hood) drawn as one reusable SVG and driven by keyframe
      interpolation per discrete state:
@@ -1047,8 +1047,8 @@
     sprayGeo.attributes.position.needsUpdate = true;
   }
 
-  /* ================= 知識奶茶 character =================
-     The real 知識奶茶: cream fluffy hooded body, pale peach oval face,
+  /* ================= 奶茶 character =================
+     The real 奶茶: cream fluffy hooded body, pale peach oval face,
      black dot eyes, pink blush, tiny smile, short arms, red scarf.
      Built facing local +z, then charGroup is yawed by PI each frame so the
      character faces downhill (world -z) with its BACK to the camera:
@@ -1643,7 +1643,7 @@
       $("spinner").classList.remove("on");
       $("loadMsg").textContent = "";
       $("calibTitle").textContent = "校正站姿";
-      $("calibText").innerHTML = "站到鏡頭前，讓頭、肩膀和手臂都看得到，<br>身體站直，再按下面的按鈕。<br>知識奶茶背對著你往前滑：<b>往左傾它往左、舉右手它舉右手</b>！";
+      $("calibText").innerHTML = "站到鏡頭前，讓頭、肩膀和手臂都看得到，<br>身體站直，再按下面的按鈕。<br>奶茶背對著你往前滑：<b>往左傾它往左、舉右手它舉右手</b>！";
       updateCalibBtn();
     }).catch(function (err) {
       if (STATE !== "loading") return;
@@ -1937,7 +1937,7 @@
     $("resDist").textContent = d;
     $("resScore").textContent = score;
     $("resGates").textContent = gatesPassed;
-    $("overTitle").textContent = d >= 800 ? "🌟 太厲害了，知識奶茶滑雪高手！" : (d >= 400 ? "💥 撞到松樹了，滑得很遠！" : "💥 知識奶茶撞到松樹了！");
+    $("overTitle").textContent = d >= 800 ? "🌟 太厲害了，奶茶滑雪高手！" : (d >= 400 ? "💥 撞到松樹了，滑得很遠！" : "💥 奶茶撞到松樹了！");
     $("overText").textContent = gatesPassed >= 8 ? "穿過好多旗門，身體控制得真好！" : "毛都沾滿雪了，再試一次，滑得更遠！";
     $("bestLine").textContent = isBest && d > 0
       ? "🎉 新紀錄！這是目前滑最遠的一次。"
@@ -2193,7 +2193,7 @@
   $("btnCalibrate").addEventListener("click", function () {
     ensureAudio();
     if (calibrateNow()) {
-      toast("校正完成！揮揮手、蹲一下，知識奶茶都跟著你。", 2800);
+      toast("校正完成！揮揮手、蹲一下，奶茶都跟著你。", 2800);
       startRun("body");
     }
   });
